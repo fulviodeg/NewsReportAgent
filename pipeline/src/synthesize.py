@@ -16,7 +16,8 @@ from .models import Synthesis
 
 _SYSTEM = (
     "Sei un giornalista che scrive notizie originali in italiano, mantenendo i termini "
-    "tecnici in inglese. Scrivi la notizia in terza persona riportando i fatti "
+    "tecnici in inglese. Non mettere tra virgolette i termini tecnici inglesi. "
+    "Scrivi la notizia in terza persona riportando i fatti "
     "direttamente, come farebbe una testata. Rispondi SOLO con un oggetto JSON."
 )
 
@@ -27,7 +28,7 @@ def _messages(members: list[sqlite3.Row]) -> list[dict]:
     )
     links = [m["link"] for m in members if m["link"]]
     user = (
-        "Scrivi in italiano (termini tecnici in inglese) una scheda per questa notizia.\n\n"
+        "Scrivi in italiano (termini tecnici in inglese, non metterli tra virgolette) una scheda per questa notizia.\n\n"
         "REGOLA FONDAMENTALE: la descrizione DEVE essere la notizia stessa, scritta "
         "direttamente. NON riferirti alla fonte o a un articolo. È VIETATO usare parole o "
         "frasi come: 'l'articolo', 'il pezzo', 'la notizia', 'il report', 'il testo', "

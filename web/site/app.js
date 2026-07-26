@@ -57,9 +57,15 @@ function themeColor(theme) {
 }
 
 // --- pure filter (also unit-tested under Node) -----------------------------
-function filterStories(stories, { q, theme, testata, favorites }) {
+function filterStories(stories, { q, theme, testata, favorites, recent }) {
   const needle = (q || "").trim().toLowerCase();
-  return stories.filter((s) => {
+  let filtered = stories;
+  if (recent) {
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - parseInt(recent, 10));
+    filtered = filtered.filter((s) => new Date(s.processed_at) >= cutoff);
+  }
+  return filtered.filter((s) => {
     if (theme && s.theme !== theme) return false;
     if (testata && !(s.sources || []).some((src) => src.testata === testata)) return false;
     if (favorites && !favorites.has(s.id)) return false;
@@ -97,6 +103,49 @@ function formatTimestamp(iso) {
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
   return `${d.getDate()} ${MONTHS_IT[d.getMonth()]} ${d.getFullYear()} alle ${hh}:${mm}`;
+}
+
+const MONTHS_IT_SHORT = [
+  "gen", "feb", "mar", "apr", "mag", "giu",
+  "lug", "ago", "set", "ott", "nov", "dic",
+];
+function formatDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  return `${d.getDate()} ${MONTHS_IT_SHORT[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+/** Monday of the ISO week containing `date`. */
+function mondayOf(date) {
+  const d = new Date(date);
+  const day = d.getDay();
+  const diff = day === 0 ? -6 : 1 - day; // ISO: Monday=1 … Sunday=7
+  d.setDate(d.getDate() + diff);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+/** Sunday of the ISO week containing `date`. */
+function sundayOf(date) {
+  const mon = mondayOf(date);
+  const sun = new Date(mon);
+  sun.setDate(sun.getDate() + 6);
+  sun.setHours(23, 59, 59, 999);
+  return sun;
+}
+
+/** Format a Monday-Sunday range e.g. "14 – 20 lug 2026". */
+function formatWeekRange(mon, sun) {
+  const sameMonth = mon.getMonth() === sun.getMonth();
+  const sameYear = mon.getFullYear() === sun.getFullYear();
+  if (sameMonth && sameYear) {
+    return `${mon.getDate()} – ${sun.getDate()} ${MONTHS_IT[sun.getMonth()]} ${sun.getFullYear()}`;
+  }
+  if (sameYear) {
+    return `${mon.getDate()} ${MONTHS_IT_SHORT[mon.getMonth()]} – ${sun.getDate()} ${MONTHS_IT_SHORT[sun.getMonth()]} ${sun.getFullYear()}`;
+  }
+  return `${mon.getDate()} ${MONTHS_IT_SHORT[mon.getMonth()]} ${mon.getFullYear()} – ${sun.getDate()} ${MONTHS_IT_SHORT[sun.getMonth()]} ${sun.getFullYear()}`;
 }
 
 // --- entity highlighting ---------------------------------------------------
@@ -183,6 +232,7 @@ function renderStory(s) {
   const chip = el("span", "chip theme", s.theme || "—");
   chip.style.background = themeColor(s.theme);
   head.appendChild(chip);
+  head.appendChild(el("span", "story-date", formatDate(s.processed_at)));
 
   const favBtn = el("button", "fav-btn" + (isFav ? " active" : ""), isFav ? "❤️" : "🤍");
   favBtn.title = isFav ? "Rimuovi dai preferiti" : "Aggiungi ai preferiti";
@@ -247,21 +297,74 @@ function fillSelect(select, values) {
 
 function render() {
   if (!state.data) return;
-  const filtered = filterStories(state.data.stories, {
+  // Sort stories newest-first
+  const sorted = [...state.data.stories].sort(
+    (a, b) => new Date(b.processed_at) - new Date(a.processed_at)
+  );
+  const filtered = filterStories(sorted, {
     q: els.search.value,
     theme: state.theme,
     testata: els.testata.value,
     favorites: IS_FAVORITES ? state.favorites : null,
+    recent: els.recent ? els.recent.value : "",
   });
-  const shown = (IS_ARCHIVE || IS_FAVORITES) ? filtered.slice(0, state.visible) : filtered;
-  els.stories.innerHTML = "";
-  shown.forEach((s) => els.stories.appendChild(renderStory(s)));
 
-  if (els.loadMore) {
-    els.loadMore.style.display = (IS_ARCHIVE || IS_FAVORITES) && filtered.length > shown.length ? "" : "none";
+  if (IS_ARCHIVE) {
+    // --- "Tutte" page: weekly collapsible sections ---
+    els.stories.innerHTML = "";
+    const weeksEl = document.getElementById("weeks");
+    if (weeksEl) weeksEl.innerHTML = "";
+
+    // Group by ISO week (Monday-based)
+    const weeks = [];
+    filtered.forEach((s) => {
+      const d = new Date(s.processed_at);
+      const mon = mondayOf(d);
+      const key = mon.toISOString().slice(0, 10);
+      let bucket = weeks[weeks.length - 1];
+      if (!bucket || bucket.key !== key) {
+        bucket = { key, mon, sun: sundayOf(d), stories: [] };
+        weeks.push(bucket);
+      }
+      bucket.stories.push(s);
+    });
+
+    const container = weeksEl || els.stories;
+    weeks.forEach((wk, idx) => {
+      const section = el("section", "week-section");
+      if (idx > 0) section.classList.add("collapsed"); // only most recent expanded
+
+      const header = el("div", "week-header");
+      header.appendChild(el("span", "arrow", "▸"));
+      const label = formatWeekRange(wk.mon, wk.sun);
+      header.appendChild(el("span", "week-label", `${label} · ${wk.stories.length} notizie`));
+      header.addEventListener("click", () => {
+        section.classList.toggle("collapsed");
+      });
+      section.appendChild(header);
+
+      const body = el("div", "week-body");
+      const grid = el("div", "grid");
+      wk.stories.forEach((s) => grid.appendChild(renderStory(s)));
+      body.appendChild(grid);
+      section.appendChild(body);
+
+      container.appendChild(section);
+    });
+  } else {
+    // --- Main / Favorites: normal grid ---
+    const shown = IS_FAVORITES ? filtered.slice(0, state.visible) : filtered;
+    els.stories.innerHTML = "";
+    shown.forEach((s) => els.stories.appendChild(renderStory(s)));
+
+    if (els.loadMore) {
+      els.loadMore.style.display = IS_FAVORITES && filtered.length > shown.length ? "" : "none";
+    }
   }
+
+  const shownCount = IS_ARCHIVE ? filtered.length : (IS_FAVORITES ? Math.min(filtered.length, state.visible) : filtered.length);
   els.status.textContent =
-    `${shown.length} di ${filtered.length} · aggiornato il ${formatTimestamp(state.data.generated_at)}`;
+    `${shownCount} di ${filtered.length} · aggiornato il ${formatTimestamp(state.data.generated_at)}`;
 }
 
 async function load() {
@@ -298,6 +401,7 @@ if (typeof document !== "undefined") {
   els = {
     search: document.getElementById("search"),
     testata: document.getElementById("filter-testata"),
+    recent: document.getElementById("filter-recent"),
     tabs: document.getElementById("tabs"),
     stories: document.getElementById("stories"),
     status: document.getElementById("status"),
@@ -305,7 +409,7 @@ if (typeof document !== "undefined") {
     loadMore: document.getElementById("load-more"),
   };
   ["input", "change"].forEach((evt) => {
-    [els.search, els.testata].forEach((c) =>
+    [els.search, els.testata, els.recent].filter(Boolean).forEach((c) =>
       c.addEventListener(evt, () => { state.visible = 10; render(); })
     );
   });
