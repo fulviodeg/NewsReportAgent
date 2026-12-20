@@ -19,18 +19,15 @@ Then serve the dashboard:
 
 from __future__ import annotations
 
-import email
 import hashlib
 import os
 import re
 import sys
-from email.policy import default as default_policy
-from email.utils import parseaddr
 from pathlib import Path
 
 from src.config import Source, load_config, load_secrets
 from src.embeddings import EmbeddingsProvider, OpenAICompatibleEmbeddings
-from src.ingest.base import IngestSource, RawMessage
+from src.ingest.eml_source import EmlFolderSource
 from src.llm import LLMClient, LLMResult
 from src.main import run_collection, run_processing
 from src.store import db
@@ -52,26 +49,6 @@ _THEME_KEYWORDS = {
     "Fintech": ["payment", "bank", "ecb", "rate", "inflation", "fintech"],
     "Startup": ["startup", "seed", "funding", "round"],
 }
-
-
-class EmlFolderSource(IngestSource):
-    """Reads *.eml files from a folder — a drop-in IngestSource for local testing."""
-
-    def __init__(self, folder: Path):
-        self.folder = folder
-
-    def fetch_new(self, since=None):
-        for path in sorted(self.folder.glob("*.eml")):
-            msg = email.message_from_bytes(path.read_bytes(), policy=default_policy)
-            name, addr = parseaddr(msg["From"] or "")
-            yield RawMessage(
-                from_address=addr,
-                from_name=name,
-                subject=str(msg["Subject"] or ""),
-                date="",
-                message_id=str(msg["Message-ID"] or path.name),
-                message=msg,
-            )
 
 
 class DemoEmbeddings(EmbeddingsProvider):

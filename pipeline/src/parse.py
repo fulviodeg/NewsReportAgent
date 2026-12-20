@@ -11,10 +11,13 @@ See docs/v1-architecture.md (Section 4.2).
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from dataclasses import dataclass
 from email.message import EmailMessage
 from typing import Optional
+
+log = logging.getLogger(__name__)
 
 from bs4 import BeautifulSoup
 
@@ -129,11 +132,17 @@ def _parse_text(text: str) -> list[ParsedItem]:
 
 def parse_email(raw_message: RawMessage, parse_hint: Optional[str] = None) -> list[ParsedItem]:
     """Split one raw newsletter message into news items."""
+    log.debug("parsing email from=%s subject=%s", raw_message.from_address, raw_message.subject)
     html, text = extract_bodies(raw_message.message)
     if html:
         items = _parse_html(html, parse_hint)
         if items:
+            log.info("parsed %d items from HTML (hint=%s)", len(items), parse_hint)
             return items
+        log.debug("no items from HTML, trying plain text fallback")
     if text:
-        return _parse_text(text)
+        items = _parse_text(text)
+        log.info("parsed %d items from plain text", len(items))
+        return items
+    log.warning("no items extracted from %s | %s", raw_message.from_address, raw_message.subject)
     return []

@@ -16,6 +16,7 @@ import sqlite3
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Callable, Optional
 
 from .classify import classify_cluster
@@ -24,6 +25,7 @@ from .config import AppConfig, Source, load_config, load_secrets
 from .embeddings import EmbeddingsProvider, OpenAICompatibleEmbeddings
 from .export import export_dashboard
 from .ingest.base import IngestSource
+from .ingest.eml_source import EmlFolderSource
 from .ingest.imap_source import ImapSource
 from .llm import (
     CostCapExceeded,
@@ -32,6 +34,7 @@ from .llm import (
     LLMClient,
     LLMError,
 )
+from .logging import setup_logging
 from .parse import parse_email
 from .store import db
 from .synthesize import synthesize_cluster
@@ -246,12 +249,170 @@ def _build_context(config: AppConfig, secrets, data_dir: str):
     return conn, source, provider, llm, out_path
 
 
+def dry_run_collection(
+    from_eml: Optional[str] = None,
+    max_messages: int = 50,
+    days: int = 7,
+    check_db: Optional[str] = None,
+    sources_cfg: Optional[list[Source]] = None,
+    source: Optional[IngestSource] = None,
+) -> None:
+    """Simulate a collection run, printing results without modifying the real database.
+
+    Uses an in-memory SQLite DB. If `check_db` is provided, it reads existing content
+    hashes for duplicate detection. `source` and `sources_cfg` params allow injection
+    for testing.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    config = load_config(os.environ.get("CONFIG_PATH", "config.toml"))
+    if sources_cfg is None:
+        sources_cfg = config.sources
+    addr_map = {s.from_address.lower(): s for s in sources_cfg}
+
+    # Determine the source
+    use_eml = False
+    if source is not None:
+        pass  # injected for testing
+    elif from_eml:
+        source = EmlFolderSource(Path(from_eml).resolve())
+        use_eml = True
+    else:
+        secrets = load_secrets()
+        source = ImapSource(
+            secrets.imap_host, secrets.imap_port, secrets.imap_username, secrets.imap_password
+        )
+
+    # Build since timestamp
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Load existing hashes for duplicate detection
+    known_hashes: set[str] = set()
+    if check_db and os.path.exists(check_db):
+        rconn = sqlite3.connect(f"file:{check_db}?mode=ro", uri=True)
+        for row in rconn.execute("SELECT content_hash FROM items"):
+            known_hashes.add(row[0])
+        rconn.close()
+
+    # In-memory DB for simulation
+    mem = db.connect(":memory:")
+    db.init_schema(mem)
+
+    print(f"\n{'='*60}")
+    print(f"DRY-RUN COLLECTION")
+    print(f"{'='*60}")
+    if from_eml:
+        print(f"Source: EML files from {from_eml}")
+    else:
+        print(f"Source: IMAP {getattr(source, 'host', 'injected')}")
+    print(f"Since:   {since}")
+    print(f"Known hashes in DB: {len(known_hashes)}")
+    print()
+
+    messages_total = 0
+    known_total = 0
+    unknown_total = 0
+    items_total = 0
+    inserts_total = 0
+    duplicates_total = 0
+    source_counts: dict[str, dict] = {}
+
+    try:
+        for raw in source.fetch_new(since):
+            messages_total += 1
+            if messages_total > max_messages:
+                print(f"  ... (capped at {max_messages} messages)")
+                break
+
+            cfg = addr_map.get((raw.from_address or "").lower())
+            source_name = cfg.name if cfg else raw.from_address
+            if not cfg and not use_eml:
+                unknown_total += 1
+                print(f"  [{messages_total}] SKIP: {raw.from_address} — {raw.subject}")
+                continue
+
+            known_total += 1
+            source_counts.setdefault(source_name, {"emails": 0, "items": 0, "new": 0, "dup": 0})
+            source_counts[source_name]["emails"] += 1
+
+            print(f"  [{messages_total}] {raw.from_address} ({source_name}) — {raw.subject}")
+            parse_hint = cfg.parse_hint if cfg else None
+            items = parse_email(raw, parse_hint)
+            if not items:
+                print(f"         → 0 items parsed")
+                continue
+
+            source_id = db.upsert_source(mem, source_name, raw.from_address)
+            new_in_email = 0
+            dup_in_email = 0
+            for item in items:
+                items_total += 1
+                if check_db and item.content_hash in known_hashes:
+                    duplicates_total += 1
+                    dup_in_email += 1
+                    print(f"         ○ DUPLICATE: {item.title[:70]}")
+                elif db.insert_item(mem, source_id, item.title, item.text, item.link, item.content_hash):
+                    inserts_total += 1
+                    new_in_email += 1
+                    print(f"         ✓ NEW: {item.title[:70]}")
+                else:
+                    duplicates_total += 1
+                    dup_in_email += 1
+                    print(f"         ○ DUPLICATE: {item.title[:70]}")
+
+            source_counts[source_name]["items"] += new_in_email + dup_in_email
+            source_counts[source_name]["new"] += new_in_email
+            source_counts[source_name]["dup"] += dup_in_email
+            print(f"         → {new_in_email + dup_in_email} items: {new_in_email} new, {dup_in_email} dup")
+
+    except Exception as exc:
+        print(f"\n  ERROR: {exc}")
+        return
+
+    print(f"\n{'─'*60}")
+    print(f"SUMMARY")
+    print(f"{'─'*60}")
+    print(f"  Total emails: {messages_total}  |  Accepted: {known_total}  |  Skipped: {unknown_total}")
+    print(f"  Total items:  {items_total}  |  New: {inserts_total}  |  Duplicate: {duplicates_total}")
+    print()
+    if source_counts:
+        print("  By source:")
+        for name, c in sorted(source_counts.items()):
+            print(f"    {name}: {c['emails']} emails, {c['items']} items ({c['new']} new, {c['dup']} dup)")
+    print()
+
+
 def main(argv: Optional[list] = None) -> None:
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
-    )
+    setup_logging()
     argv = sys.argv[1:] if argv is None else argv
     command = argv[0] if argv else "schedule"
+
+    # dry-run-collection is standalone — no real DB, no real IMAP (unless configured)
+    if command == "dry-run-collection":
+        extra = argv[1:] if len(argv) > 1 else []
+        from_eml = None
+        max_msgs = 50
+        days = 7
+        check_db = None
+        i = 0
+        while i < len(extra):
+            if extra[i] == "--from-eml" and i + 1 < len(extra):
+                from_eml = extra[i + 1]
+                i += 2
+            elif extra[i] == "--max" and i + 1 < len(extra):
+                max_msgs = int(extra[i + 1])
+                i += 2
+            elif extra[i] == "--days" and i + 1 < len(extra):
+                days = int(extra[i + 1])
+                i += 2
+            elif extra[i] == "--check-db" and i + 1 < len(extra):
+                check_db = extra[i + 1]
+                i += 2
+            else:
+                print(f"Unknown flag: {extra[i]}", file=sys.stderr)
+                sys.exit(2)
+        dry_run_collection(from_eml=from_eml, max_messages=max_msgs, days=days, check_db=check_db)
+        return
 
     config = load_config(os.environ.get("CONFIG_PATH", "config.toml"))
     secrets = load_secrets()
@@ -292,7 +453,8 @@ def main(argv: Optional[list] = None) -> None:
         )
         log.info("scheduler stopped")
     else:
-        print("usage: python -m src.main [schedule|run-collection|run-processing]")
+        print("usage: python -m src.main [schedule|run-collection|run-processing|dry-run-collection]")
+        print("  dry-run-collection [--from-eml PATH] [--max N] [--days N] [--check-db PATH]")
         sys.exit(2)
 
 

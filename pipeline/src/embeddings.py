@@ -7,11 +7,14 @@ changes. See docs/v1-architecture.md (Section 7).
 
 from __future__ import annotations
 
+import logging
 import math
 from abc import ABC, abstractmethod
 from typing import Optional
 
 import httpx
+
+log = logging.getLogger(__name__)
 
 
 class EmbeddingsProvider(ABC):
@@ -47,6 +50,7 @@ class OpenAICompatibleEmbeddings(EmbeddingsProvider):
         self.batch_size = batch_size
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        log.info("embedding %d texts in batches of %d", len(texts), self.batch_size)
         vectors: list[list[float]] = []
         for start in range(0, len(texts), self.batch_size):
             vectors.extend(self._embed_batch(texts[start : start + self.batch_size]))

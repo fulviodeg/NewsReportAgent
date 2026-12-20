@@ -7,7 +7,10 @@ retry-then-skip and cost-cap discipline as classify. See docs/v1-architecture.md
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+
+log = logging.getLogger(__name__)
 
 from pydantic import ValidationError
 
@@ -89,14 +92,19 @@ def synthesize_cluster(
     max_validation_retries: int = 2,
 ) -> Synthesis:
     messages = _messages(members)
+    log.info("synthesizing cluster: %d members (model=%s)", len(members), model)
     last_err: Exception = ItemProcessingError("no attempt made")
-    for _ in range(max_validation_retries + 1):
+    for attempt in range(max_validation_retries + 1):
         tracker.check()  # raises CostCapExceeded -> stops the run
         res = llm.complete(model, messages)
         tracker.add(res.cost)
         try:
-            return Synthesis.model_validate_json(extract_json(res.content))
+            parsed = Synthesis.model_validate_json(extract_json(res.content))
+            log.info("synthesized: %s", parsed.title)
+            return parsed
         except ValidationError as exc:
+            log.warning("synthesis validation failed (attempt %d/%d): %s", attempt + 1, max_validation_retries + 1, exc)
             last_err = exc
             continue
+    log.error("synthesis failed after %d retries: %s", max_validation_retries + 1, last_err)
     raise ItemProcessingError(f"invalid synthesis after retries: {last_err}")

@@ -10,10 +10,13 @@ See docs/v1-architecture.md (Sections 2 and 4.7).
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+
+log = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
@@ -81,7 +84,10 @@ def insert_item(
         (source_id, title, text, link, content_hash, collected_at or utcnow_iso()),
     )
     conn.commit()
-    return cur.rowcount > 0
+    inserted = cur.rowcount > 0
+    if not inserted:
+        log.debug("item duplicate: %s", link)
+    return inserted
 
 
 def get_recent_items(conn: sqlite3.Connection, window_hours: int) -> list[sqlite3.Row]:
@@ -217,7 +223,9 @@ def start_run(conn: sqlite3.Connection, kind: str) -> int:
         (kind, utcnow_iso()),
     )
     conn.commit()
-    return int(cur.lastrowid)
+    run_id = int(cur.lastrowid)
+    log.info("run started: kind=%s, id=%d", kind, run_id)
+    return run_id
 
 
 def finish_run(
@@ -232,6 +240,7 @@ def finish_run(
         (utcnow_iso(), json.dumps(counts), cost_usd, outcome, run_id),
     )
     conn.commit()
+    log.info("run finished: id=%d, outcome=%s, cost=%.4f", run_id, outcome, cost_usd)
 
 
 def last_run_started_at(conn: sqlite3.Connection, kind: str) -> Optional[str]:

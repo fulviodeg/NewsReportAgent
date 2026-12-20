@@ -10,10 +10,13 @@ See docs/v1-architecture.md (Section 4.6).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import tempfile
 from datetime import datetime, timedelta, timezone
+
+log = logging.getLogger(__name__)
 
 from .store import db
 
@@ -100,4 +103,5 @@ def export_dashboard(
     recent = export_json(conn, min_relevance, out_path, since_days=recent_days)
     archive_path = os.path.join(os.path.dirname(out_path) or ".", "archive.json")
     archive = export_json(conn, min_relevance, archive_path, since_days=None)
+    log.info("export: %d recent stories → %s, %d archive stories → %s", recent, out_path, archive, archive_path)
     return {"recent": recent, "archive": archive}

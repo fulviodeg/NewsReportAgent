@@ -9,7 +9,10 @@ See docs/v1-architecture.md (Section 4.4).
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+
+log = logging.getLogger(__name__)
 
 from pydantic import ValidationError
 
@@ -43,18 +46,23 @@ def classify_cluster(
     max_validation_retries: int = 2,
 ) -> Classification:
     messages = _messages(members, allowed_themes)
+    log.info("classifying cluster: %d members (model=%s)", len(members), model)
     last_err: Exception = ItemProcessingError("no attempt made")
-    for _ in range(max_validation_retries + 1):
+    for attempt in range(max_validation_retries + 1):
         tracker.check()  # raises CostCapExceeded -> stops the run
         res = llm.complete(model, messages)
         tracker.add(res.cost)
         try:
             parsed = Classification.model_validate_json(extract_json(res.content))
         except ValidationError as exc:
+            log.warning("classification validation failed (attempt %d/%d): %s", attempt + 1, max_validation_retries + 1, exc)
             last_err = exc
             continue
         if parsed.theme not in allowed_themes:
+            log.warning("theme %r not in allowed themes (attempt %d/%d)", parsed.theme, attempt + 1, max_validation_retries + 1)
             last_err = ValueError(f"theme {parsed.theme!r} not in configured themes")
             continue
+        log.info("classified as %s (relevance=%.2f)", parsed.theme, parsed.relevance)
         return parsed
+    log.error("classification failed after %d retries: %s", max_validation_retries + 1, last_err)
     raise ItemProcessingError(f"invalid classification after retries: {last_err}")

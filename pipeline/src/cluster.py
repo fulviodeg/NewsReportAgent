@@ -14,7 +14,10 @@ See docs/v1-architecture.md (Sections 4.3 and 8).
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
+
+log = logging.getLogger(__name__)
 
 from .embeddings import EmbeddingsProvider, unit_normalize
 from .store import db
@@ -38,8 +41,10 @@ def cluster_items(
 ) -> dict:
     recent = db.get_recent_items(conn, window_hours)
     if not recent:
+        log.info("no recent items to cluster (window=%dh)", window_hours)
         return {"new_clusters": 0, "joined": 0, "embedded": 0}
 
+    log.info("clustering %d recent items (threshold=%.2f, window=%dh)", len(recent), similarity_threshold, window_hours)
     recent_ids = [r["id"] for r in recent]
     text_by_id = {r["id"]: _embed_text(r) for r in recent}
 
@@ -48,6 +53,7 @@ def cluster_items(
     missing = [i for i in recent_ids if i not in embeds]
     embedded = 0
     if missing:
+        log.info("embedding %d new items (%d already cached)", len(missing), len(embeds))
         vectors = provider.embed([text_by_id[i] for i in missing])
         for item_id, vec in zip(missing, vectors):
             nv = unit_normalize(vec)
@@ -98,4 +104,5 @@ def cluster_items(
             new_clusters += 1
         clustered_ids.add(item_id)
 
+    log.info("clustering done: %d new clusters, %d joined", new_clusters, joined)
     return {"new_clusters": new_clusters, "joined": joined, "embedded": embedded}

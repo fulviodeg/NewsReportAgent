@@ -12,11 +12,14 @@ Cost is read from the response `usage.cost` when the provider returns it (0.0 ot
 
 from __future__ import annotations
 
+import logging
 import random
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
+
+log = logging.getLogger(__name__)
 
 import httpx
 
@@ -126,6 +129,7 @@ class LLMClient:
         attempt = 0
         while True:
             try:
+                log.debug("LLM call: model=%s, attempt=%d/%d", model, attempt + 1, self.max_retries + 1)
                 resp = self._post(headers, payload)
                 if resp.status_code in TRANSIENT_STATUS:
                     raise _Transient(resp.status_code)
@@ -134,12 +138,16 @@ class LLMClient:
                 content = data["choices"][0]["message"]["content"]
                 usage = data.get("usage") or {}
                 cost = float(usage.get("cost", 0.0) or 0.0)
+                log.info("LLM call OK: model=%s, cost=$%.4f", model, cost)
                 return LLMResult(content=content, cost=cost, usage=usage)
             except (httpx.TimeoutException, httpx.ConnectError, _Transient) as exc:
                 if attempt >= self.max_retries:
+                    log.error("LLM transient failure after %d retries: %s", attempt, exc)
                     raise LLMError(f"transient failure after {attempt} retries: {exc}")
                 delay = self.backoff_base * (2**attempt) + random.uniform(0, self.backoff_base * 0.1)
+                log.warning("LLM transient error (attempt %d/%d), retrying in %.1fs: %s", attempt + 1, self.max_retries + 1, delay, exc)
                 self._sleep(delay)
                 attempt += 1
             except httpx.HTTPStatusError as exc:
+                log.error("LLM non-transient HTTP error: %s", exc)
                 raise LLMError(f"non-transient HTTP error: {exc}")
